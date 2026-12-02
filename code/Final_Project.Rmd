@@ -1,0 +1,357 @@
+ENBC332: Final Project
+
+Authors:
+Catherine Smith
+Paul Oh
+Armand-Nicolas Tica
+
+
+Importing Data set:
+
+```{r}
+
+data <- read.csv("data.csv")
+labels <- read.csv("labels.csv")
+
+# preview the data
+head(data)
+head(labels)
+
+dim(data)
+
+```
+
+We have 800 samples with over 20k corresponding gene expression values.
+
+First, we can create a vector for each of the five cancer types, then store their corresponding sample IDs.
+
+```{r}
+
+# in labels.csv, split column X by the Class column
+
+class_lists <- split(labels$X, labels$Class)
+
+# extract into five lists
+
+# breast
+BRCA_samples <- as.list(class_lists$BRCA)
+
+# kidney
+KIRC_samples <- as.list(class_lists$KIRC)
+
+# colon
+COAD_samples <- as.list(class_lists$COAD)
+
+# lung
+LUAD_samples <- as.list(class_lists$LUAD)
+
+# prostate
+PRAD_samples <- as.list(class_lists$PRAD)
+
+```
+
+
+To learn more about the gene expression values for a random sample, we can
+calculate the mean, median, minimum, maximum, standard deviation, and variance.
+
+```{r}
+# combine sample IDs and cancer types with gene expression data
+combined_data <- data
+combined_data$sample_id <- labels$X
+combined_data$cancer_type <- labels$Class
+
+# get the five cancer types
+cancer_types <- unique(labels$Class)
+
+# randomly select one sample from each cancer type
+random_samples <- sapply(cancer_types, function(type) {
+  sample_indices <- which(combined_data$cancer_type == type)
+  sample(sample_indices, 1)
+})
+
+# extract gene expression values for each selected sample
+gene_data <- combined_data[, grep("^gene_", names(combined_data))]
+
+# calculate statistics for each sample
+statistics <- data.frame(
+  Cancer_Type = cancer_types,
+  Mean = sapply(random_samples, function(i) mean(as.numeric(gene_data[i, ]), na.rm = TRUE)),
+  Median = sapply(random_samples, function(i) median(as.numeric(gene_data[i, ]), na.rm = TRUE)),
+  Min = sapply(random_samples, function(i) min(as.numeric(gene_data[i, ]), na.rm = TRUE)),
+  Max = sapply(random_samples, function(i) max(as.numeric(gene_data[i, ]), na.rm = TRUE)),
+  Variance = sapply(random_samples, function(i) var(as.numeric(gene_data[i, ]), na.rm = TRUE)),
+  SD = sapply(random_samples, function(i) sd(as.numeric(gene_data[i, ]), na.rm = TRUE))
+)
+
+# display results
+statistics
+
+```
+
+We collect the top 20 genes from each cancer type to determine the most informative genes.
+
+```{r}
+# function for gene breakdown (by cancer)
+
+cancer_breakdown <- function(cancer_type, top_n = 20) {
+
+  # validate cancer type
+  valid_types <- unique(as.character(labels$Class))
+
+  if (!cancer_type %in% valid_types) {
+    stop(
+      "Invalid cancer type. Choose from: ",
+      paste(valid_types, collapse = ", ")
+    )
+  }
+
+  # get sample IDs for this cancer type
+  sample_ids <- as.character(
+    labels$X[labels$Class == cancer_type]
+  )
+
+  # match sample IDs to rows in data
+  sample_rows <- match(sample_ids, data[[1]])
+  sample_rows <- sample_rows[!is.na(sample_rows)]
+
+  if (length(sample_rows) == 0) {
+    stop("No matching samples found for ", cancer_type)
+  }
+
+  # extract expression matrix
+  expression_matrix <- data[sample_rows, -1, drop = FALSE]
+
+  # convert columns to numeric
+  expression_matrix[] <- lapply(
+    expression_matrix,
+    function(x) as.numeric(as.character(x))
+  )
+
+  expression_matrix <- as.matrix(expression_matrix)
+
+  # calculate mean expression for each gene
+  mean_expression <- colMeans(
+    expression_matrix,
+    na.rm = TRUE
+  )
+
+  # remove non-finite values
+  valid <- is.finite(mean_expression)
+  mean_expression <- mean_expression[valid]
+
+  # select top genes
+  ord <- order(mean_expression, decreasing = TRUE)
+  n <- min(top_n, length(ord))
+
+  top_genes <- names(mean_expression)[ord[seq_len(n)]]
+  top_expressions <- mean_expression[ord[seq_len(n)]]
+
+  # print summary information
+  cat("Cancer type:", cancer_type, "\n")
+  cat("Number of samples:", length(sample_rows), "\n")
+  cat("Number of genes analyzed:", length(mean_expression), "\n")
+  cat("Mean expression across genes:",
+      round(mean(mean_expression), 3), "\n")
+  cat("\nTop", n, "genes by average expression:\n")
+
+  print(data.frame(
+    Gene = top_genes,
+    Mean_Expression = round(top_expressions, 3)
+  ), row.names = FALSE)
+
+  # Plot results
+  par(mar = c(10, 5, 4, 2))
+
+  barplot(
+    top_expressions,
+    names.arg = top_genes,
+    las = 2,
+    col = "darkorange",
+    main = paste("Top", n, "Expressed Genes -", cancer_type),
+    xlab = "Gene",
+    ylab = "Mean Expression",
+    cex.names = 0.7
+  )
+
+  # return results for further analysis
+  invisible(data.frame(
+    Gene = top_genes,
+    Mean_Expression = top_expressions
+  ))
+}
+
+
+# Define cancer types
+cancer_types <- c("BRCA", "KIRC", "COAD", "LUAD", "PRAD")
+
+# Store top 20 genes from each cancer type
+top_gene_lists <- lapply(cancer_types, function(type) {
+
+  result <- cancer_breakdown(type, top_n = 20)
+
+  return(result$Gene)
+
+})
+
+# Name each list
+names(top_gene_lists) <- cancer_types
+
+```
+Looking at the characteristics of our data for a single sample, we see similar
+variance values across the five independent cancer types. This satisfies two
+out of the three assumptions needed for ANOVA testing, where we can determine
+if there are statistically significant differences between the expressions of our
+top genes across the cancer types. To check for the last assumption - normality of
+the data - we can plot five histograms of all samples' expression value for a single 
+gene for each cancer type. We should see normality across the five histograms.
+
+```{r}
+
+# Select a random top gene
+gene <- "gene_289"
+
+# Set plotting layout
+par(mfrow = c(2, 3), mar = c(4, 4, 3, 1))
+
+# Generate one histogram for each cancer type
+for (type in cancer_types) {
+
+  # Find samples belonging to this cancer type
+  sample_indices <- which(labels$Class == type)
+
+  # Extract expression values
+  expression_values <- as.numeric(
+    data[match(labels$X[sample_indices], data[[1]]), gene]
+  )
+
+  # Remove missing and invalid values
+  expression_values <- expression_values[
+    is.finite(expression_values)
+  ]
+
+  # Plot histogram
+  hist(
+    expression_values,
+    probability = TRUE,
+    breaks = 30,
+    col = "skyblue",
+    border = "white",
+    main = paste(gene, "-", type),
+    xlab = "Gene Expression",
+    ylab = "Density"
+  )
+
+  # Overlay normal distribution curve
+  curve(
+    dnorm(x, mean = mean(expression_values),
+          sd = sd(expression_values)),
+    add = TRUE,
+    col = "red",
+    lwd = 2
+  )
+}
+
+# Reset plotting layout
+par(mfrow = c(1, 1))
+
+```
+
+We see adequate normality in our data, satisfying our last ANOVA requirement.
+We can proceed with our ANOVA testing.
+
+Approach: one-way ANOVA with five groups.
+
+
+```{r}
+
+# Define cancer types
+cancer_types <- c("BRCA", "KIRC", "COAD", "LUAD", "PRAD")
+
+names(top_gene_lists) <- cancer_types
+
+# Combine all genes and remove duplicates
+all_top_genes <- unique(unlist(top_gene_lists))
+
+# Display number of unique genes
+length(all_top_genes)
+
+# Match sample IDs between datasets
+sample_rows <- match(labels$X, data[[1]])
+
+# Keep matching samples
+valid_rows <- which(!is.na(sample_rows))
+
+# Extract cancer labels
+cancer_labels <- labels$Class[valid_rows]
+
+# Extract gene expression data
+expression_data <- data[sample_rows[valid_rows], -1, drop = FALSE]
+
+# Convert expression values to numeric
+expression_data[] <- lapply(
+  expression_data,
+  function(x) as.numeric(as.character(x))
+)
+
+```
+
+Perform ANOVA for every gene
+
+```{r}
+
+# Initialize results table
+anova_results <- data.frame()
+
+# Initialize list to store Tukey results
+tukey_results <- list()
+
+# Loop through every unique gene
+for (gene in all_top_genes) {
+
+  # Create dataset for current gene
+  gene_data <- data.frame(
+    Cancer_Type = factor(cancer_labels, levels = cancer_types),
+    Expression = as.numeric(expression_data[[gene]])
+  )
+
+  # Remove missing and invalid values
+  gene_data <- gene_data[
+    is.finite(gene_data$Expression) &
+    !is.na(gene_data$Cancer_Type),
+  ]
+
+  # ANOVA test
+  anova_test <- aov(Expression ~ Cancer_Type, data = gene_data)
+
+  # View ANOVA summary
+  results <- summary(anova_test)[[1]]
+
+  # Store ANOVA results
+  anova_results <- rbind(
+    anova_results,
+    data.frame(
+      Gene = gene,
+      F_statistic = results[1, "F value"],
+      P_value = results[1, "Pr(>F)"]
+    )
+  )
+
+  # Tukey HSD post-hoc test
+  tukey_results[[gene]] <- TukeyHSD(anova_test)
+}
+
+# Adjust p-values across all genes
+anova_results$Adjusted_P <- p.adjust(
+  anova_results$P_value,
+  method = "BH"
+)
+
+# Sort by adjusted p-value
+anova_results <- anova_results[
+  order(anova_results$Adjusted_P),
+]
+
+# Display results
+print(anova_results, row.names = FALSE)
+
+```
